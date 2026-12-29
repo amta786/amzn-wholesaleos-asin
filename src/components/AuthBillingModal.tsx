@@ -10,6 +10,7 @@ import {
   type PlanId,
   type UpiIntentResponse,
 } from "../data/plans";
+import { parseApiResponse } from "../utils/api";
 
 interface AuthBillingModalProps {
   open: boolean;
@@ -139,16 +140,16 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
     setUtrNumber("");
 
     fetch("/api/billing/config")
-      .then((r) => r.json())
-      .then((cfg: BillingConfigStatus) => setBillingConfig(cfg))
+      .then((r) => parseApiResponse<BillingConfigStatus>(r))
+      .then((cfg) => setBillingConfig(cfg))
       .catch(() => setBillingConfig(null));
 
     if (currentUser && authToken) {
       fetch("/api/billing/transactions", {
         headers: { Authorization: `Bearer ${authToken}` },
       })
-        .then((r) => (r.ok ? r.json() : { transactions: [] }))
-        .then((data: { transactions?: BillingTransaction[] }) => {
+        .then((r) => (r.ok ? parseApiResponse<{ transactions?: BillingTransaction[] }>(r) : { transactions: [] }))
+        .then((data) => {
           setTransactions(Array.isArray(data.transactions) ? data.transactions : []);
         })
         .catch(() => setTransactions([]));
@@ -208,7 +209,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
           billingCycle,
         }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Registration failed.");
       }
@@ -230,7 +231,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Invalid credentials.");
       }
@@ -256,7 +257,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
         },
         body: JSON.stringify({ planId: selectedPlanId, billingCycle }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Failed to update trial plan.");
       }
@@ -285,7 +286,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
         },
         body: JSON.stringify({ planId: selectedPlanId, billingCycle }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Razorpay order creation failed.");
       }
@@ -334,7 +335,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
                 razorpay_signature: paymentResponse.razorpay_signature,
               }),
             });
-            const verifyData = await verifyResp.json();
+            const verifyData = await parseApiResponse(verifyResp);
             if (!verifyResp.ok) {
               throw new Error(verifyData.error || "Payment verification failed.");
             }
@@ -387,7 +388,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
         },
         body: JSON.stringify({ planId: selectedPlanId, billingCycle }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Unable to create UPI payment QR.");
       }
@@ -400,7 +401,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
         headers: { Authorization: `Bearer ${authToken}` },
       });
       if (txResp.ok) {
-        const txData = await txResp.json();
+        const txData = await parseApiResponse(txResp);
         if (Array.isArray(txData.transactions)) {
           setTransactions(txData.transactions);
         }
@@ -431,7 +432,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
           payerVpa: payerVpa.trim(),
         }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Unable to submit UTR number.");
       }
@@ -480,7 +481,7 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
         },
         body: JSON.stringify({ planId: selectedPlanId, billingCycle }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Stripe checkout failed.");
       }

@@ -24,6 +24,7 @@ import {
   type BillingCycle,
   type PlanId,
 } from "./data/plans";
+import { parseApiResponse } from "./utils/api";
 import type {
   AsinRecord,
   B2BOrder,
@@ -132,7 +133,7 @@ export default function App() {
         },
         body: JSON.stringify({ sessionId }),
       })
-        .then((r) => r.json())
+        .then((r) => parseApiResponse(r))
         .then((data) => {
           if (data.user) {
             setCurrentUser(data.user);

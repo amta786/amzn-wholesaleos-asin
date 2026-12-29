@@ -13,6 +13,7 @@ import type { AsinRecord, CriterionStatus, ViabilityVerdict } from "../types/who
 import type { AuthUser, PlanId } from "../data/plans";
 import { computeAsinMetrics } from "../data/seedCatalog";
 import { PriceBsrChart } from "./PriceBsrChart";
+import { parseApiResponse } from "../utils/api";
 
 interface AsinatorViewProps {
   watchlist: AsinRecord[];
@@ -210,7 +211,7 @@ export const AsinatorView: React.FC<AsinatorViewProps> = ({
           monthlyUnits,
         }),
       });
-      const data = await response.json();
+      const data = await parseApiResponse<any>(response);
       if (!response.ok) {
         if (response.status === 403 && data.requiredPlan) {
           onUpgradeRequired(data.requiredPlan as PlanId);

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ShieldCheck, Sparkles, Loader2, ArrowUpRight, AlertTriangle, CheckCircle2, XCircle, Lock } from "lucide-react";
 import type { BrandRiskRating, BrandVetReport, BrandVerdict } from "../types/wholesale";
 import type { AuthUser, PlanId } from "../data/plans";
+import { parseApiResponse } from "../utils/api";
 
 interface BrandCoreViewProps {
   brands: BrandVetReport[];
@@ -96,7 +97,7 @@ export const BrandCoreView: React.FC<BrandCoreViewProps> = ({
           notes: notes.trim(),
         }),
       });
-      const data = await response.json();
+      const data = await parseApiResponse<any>(response);
       if (!response.ok) {
         if (response.status === 403 && data.requiredPlan) {
           onUpgradeRequired(data.requiredPlan as PlanId);

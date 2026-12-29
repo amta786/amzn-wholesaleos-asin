@@ -16,6 +16,7 @@ import {
   type BillingTransaction,
   type PlanId,
 } from "../data/plans";
+import { parseApiResponse } from "../utils/api";
 
 interface AccountAccessViewProps {
   currentUser: AuthUser;
@@ -102,8 +103,8 @@ export const AccountAccessView: React.FC<AccountAccessViewProps> = ({
     fetch("/api/billing/transactions", {
       headers: { Authorization: `Bearer ${authToken}` },
     })
-      .then((r) => (r.ok ? r.json() : { transactions: [] }))
-      .then((data: { transactions?: BillingTransaction[] }) => {
+      .then((r) => (r.ok ? parseApiResponse<{ transactions?: BillingTransaction[] }>(r) : { transactions: [] }))
+      .then((data) => {
         setTransactions(Array.isArray(data.transactions) ? data.transactions : []);
       })
       .catch(() => setTransactions([]));
@@ -140,7 +141,7 @@ export const AccountAccessView: React.FC<AccountAccessViewProps> = ({
           marketplace,
         }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Unable to save profile.");
       }
@@ -173,7 +174,7 @@ export const AccountAccessView: React.FC<AccountAccessViewProps> = ({
         },
         body: JSON.stringify({ currentPassword, newPassword }),
       });
-      const data = await resp.json();
+      const data = await parseApiResponse(resp);
       if (!resp.ok) {
         throw new Error(data.error || "Unable to update password.");
       }
