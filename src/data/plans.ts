@@ -127,29 +127,164 @@ export function formatUsd(amount: number): string {
   return Number.isInteger(amount) ? `$${amount}` : `$${amount.toFixed(2)}`;
 }
 
+export interface UserUsageStats {
+  periodKey: string;
+  asinAudits: number;
+  brandAudits: number;
+  bulkRowsScanned: number;
+}
+
+export interface PlanEntitlements {
+  planId: PlanId;
+  planName: string;
+  isExpired: boolean;
+  maxAsinAuditsPerMonth: number | null;
+  maxBrandAuditsPerMonth: number | null;
+  maxBulkScanRows: number;
+  maxSuppliers: number | null;
+  maxSeats: number | null;
+  aiUnderwriting: boolean;
+  performanceMatrix: boolean;
+  b2bClients: boolean;
+  outreachBridge: boolean;
+  multiBrandMonitoring: boolean;
+  allowedModules: string[];
+}
+
+export const PLAN_ENTITLEMENTS: Record<PlanId, Omit<PlanEntitlements, "isExpired">> = {
+  starter: {
+    planId: "starter",
+    planName: "Starter Sourcing",
+    maxAsinAuditsPerMonth: 250,
+    maxBrandAuditsPerMonth: 25,
+    maxBulkScanRows: 1500,
+    maxSuppliers: 50,
+    maxSeats: 1,
+    aiUnderwriting: false,
+    performanceMatrix: false,
+    b2bClients: false,
+    outreachBridge: false,
+    multiBrandMonitoring: false,
+    allowedModules: ["orders", "inventory", "asinator", "brandcore", "scanner", "suppliers", "account"],
+  },
+  growth: {
+    planId: "growth",
+    planName: "Growth Wholesale",
+    maxAsinAuditsPerMonth: 1500,
+    maxBrandAuditsPerMonth: 100,
+    maxBulkScanRows: 10000,
+    maxSuppliers: null,
+    maxSeats: 2,
+    aiUnderwriting: true,
+    performanceMatrix: true,
+    b2bClients: true,
+    outreachBridge: false,
+    multiBrandMonitoring: false,
+    allowedModules: [
+      "orders",
+      "inventory",
+      "clients",
+      "asinator",
+      "brandcore",
+      "matrix",
+      "scanner",
+      "suppliers",
+      "account",
+    ],
+  },
+  complete: {
+    planId: "complete",
+    planName: "WholesaleOS Complete",
+    maxAsinAuditsPerMonth: null,
+    maxBrandAuditsPerMonth: null,
+    maxBulkScanRows: 25000,
+    maxSuppliers: null,
+    maxSeats: 5,
+    aiUnderwriting: true,
+    performanceMatrix: true,
+    b2bClients: true,
+    outreachBridge: true,
+    multiBrandMonitoring: false,
+    allowedModules: [
+      "orders",
+      "inventory",
+      "clients",
+      "asinator",
+      "brandcore",
+      "matrix",
+      "scanner",
+      "suppliers",
+      "account",
+    ],
+  },
+  enterprise: {
+    planId: "enterprise",
+    planName: "Enterprise Desk",
+    maxAsinAuditsPerMonth: null,
+    maxBrandAuditsPerMonth: null,
+    maxBulkScanRows: 100000,
+    maxSuppliers: null,
+    maxSeats: null,
+    aiUnderwriting: true,
+    performanceMatrix: true,
+    b2bClients: true,
+    outreachBridge: true,
+    multiBrandMonitoring: true,
+    allowedModules: [
+      "orders",
+      "inventory",
+      "clients",
+      "asinator",
+      "brandcore",
+      "matrix",
+      "scanner",
+      "suppliers",
+      "account",
+    ],
+  },
+};
+
+export function getRequiredPlanForModule(moduleId: string): PlanId {
+  if (moduleId === "matrix" || moduleId === "clients") return "growth";
+  return "starter";
+}
+
+export function getPlanName(planId: PlanId): string {
+  return PRICING_PLANS.find((p) => p.id === planId)?.name || "WholesaleOS Complete";
+}
+
 export interface AuthUser {
   id: string;
   name: string;
   email: string;
   companyName: string;
+  phone: string;
+  roleTitle: string;
+  country: string;
+  marketplace: string;
   planId: PlanId;
   billingCycle: BillingCycle;
   subscriptionStatus: "trialing" | "active" | "expired";
   paymentProvider: PaymentProvider;
   trialEndsAt: string;
   createdAt: string;
+  updatedAt: string;
+  usage: UserUsageStats;
+  entitlements: PlanEntitlements;
 }
 
 export interface BillingConfigStatus {
   stripeConfigured: boolean;
   razorpayConfigured: boolean;
   razorpayKeyId: string | null;
+  upiConfigured: boolean;
+  merchantUpiName: string | null;
 }
 
 export interface BillingTransaction {
   id: string;
   userId: string;
-  provider: "razorpay" | "stripe";
+  provider: "razorpay" | "stripe" | "upi";
   orderId: string;
   paymentId: string;
   planId: PlanId;
@@ -157,6 +292,23 @@ export interface BillingTransaction {
   billingCycle: BillingCycle;
   amount: number;
   currency: "INR" | "USD";
-  status: "captured" | "paid";
+  status: "captured" | "paid" | "pending_verification" | "submitted_pending_review";
+  utrNumber?: string;
+  payerVpa?: string;
   createdAt: string;
+}
+
+export interface UpiIntentResponse {
+  transactionId: string;
+  referenceId: string;
+  merchantUpiId: string;
+  merchantUpiName: string;
+  amountInr: number;
+  currency: "INR";
+  planId: PlanId;
+  planName: string;
+  billingCycle: BillingCycle;
+  upiUri: string;
+  qrDataUrl: string;
+  expiresAt: string;
 }

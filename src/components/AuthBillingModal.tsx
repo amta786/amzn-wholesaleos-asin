@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { X, CreditCard, ShieldCheck, Check, Loader2, Receipt } from "lucide-react";
+import { X, CreditCard, ShieldCheck, Check, Loader2, Receipt, QrCode, Copy, Smartphone } from "lucide-react";
 import {
   PRICING_PLANS,
   formatUsd,
@@ -8,6 +8,7 @@ import {
   type BillingCycle,
   type BillingTransaction,
   type PlanId,
+  type UpiIntentResponse,
 } from "../data/plans";
 
 interface AuthBillingModalProps {
@@ -42,7 +43,13 @@ interface RazorpayCheckoutOptions {
   name: string;
   description: string;
   order_id: string;
-  prefill: { name: string; email: string };
+  prefill: { name: string; email: string; vpa?: string };
+  method?: {
+    upi?: boolean;
+    card?: boolean;
+    netbanking?: boolean;
+    wallet?: boolean;
+  };
   notes?: Record<string, string>;
   theme: { color: string };
   modal?: {
@@ -109,11 +116,17 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
   const [password, setPassword] = useState("");
 
   const [loading, setLoading] = useState(false);
-  const [gatewayLoading, setGatewayLoading] = useState<"stripe" | "razorpay" | "trial" | null>(null);
+  const [gatewayLoading, setGatewayLoading] = useState<
+    "stripe" | "razorpay" | "razorpay_upi" | "upi_qr" | "upi_utr" | "trial" | null
+  >(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [billingConfig, setBillingConfig] = useState<BillingConfigStatus | null>(null);
   const [transactions, setTransactions] = useState<BillingTransaction[]>([]);
+  const [upiIntent, setUpiIntent] = useState<UpiIntentResponse | null>(null);
+  const [payerVpa, setPayerVpa] = useState("");
+  const [utrNumber, setUtrNumber] = useState("");
+  const [copiedUpi, setCopiedUpi] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -122,6 +135,8 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
     setBillingCycle(currentUser ? currentUser.billingCycle : initialCycle);
     setError(null);
     setNotice(null);
+    setUpiIntent(null);
+    setUtrNumber("");
 
     fetch("/api/billing/config")
       .then((r) => r.json())
@@ -256,9 +271,9 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
     }
   };
 
-  const handleRazorpayCheckout = async () => {
+  const handleRazorpayCheckout = async (upiOnly = false) => {
     if (!authToken) return;
-    setGatewayLoading("razorpay");
+    setGatewayLoading(upiOnly ? "razorpay_upi" : "razorpay");
     setError(null);
     setNotice(null);
     try {
@@ -290,7 +305,11 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
         prefill: {
           name: data.userName,
           email: data.userEmail,
+          ...(payerVpa.trim() ? { vpa: payerVpa.trim() } : {}),
         },
+        ...(upiOnly
+          ? { method: { upi: true, card: false, netbanking: false, wallet: false } }
+          : {}),
         notes: {
           planId: data.planId,
           billingCycle: data.billingCycle,
@@ -351,6 +370,99 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
       );
     } finally {
       setGatewayLoading(null);
+    }
+  };
+
+  const handleCreateUpiIntent = async () => {
+    if (!authToken) return;
+    setGatewayLoading("upi_qr");
+    setError(null);
+    setNotice(null);
+    try {
+      const resp = await fetch("/api/billing/upi/create-intent", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ planId: selectedPlanId, billingCycle }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || "Unable to create UPI payment QR.");
+      }
+      setUpiIntent(data as UpiIntentResponse);
+      setUtrNumber("");
+      setNotice(
+        `Scan the UPI QR or open your UPI app to pay ₹${Number(data.amountInr).toLocaleString()}, then enter the 12-digit UTR below.`
+      );
+      const txResp = await fetch("/api/billing/transactions", {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      if (txResp.ok) {
+        const txData = await txResp.json();
+        if (Array.isArray(txData.transactions)) {
+          setTransactions(txData.transactions);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to start UPI payment.");
+    } finally {
+      setGatewayLoading(null);
+    }
+  };
+
+  const handleSubmitUpiUtr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || !upiIntent) return;
+    setGatewayLoading("upi_utr");
+    setError(null);
+    setNotice(null);
+    try {
+      const resp = await fetch("/api/billing/upi/submit-utr", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          transactionId: upiIntent.transactionId,
+          utrNumber: utrNumber.trim(),
+          payerVpa: payerVpa.trim(),
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data.error || "Unable to submit UTR number.");
+      }
+      if (data.transaction) {
+        setTransactions((prev) => {
+          const exists = prev.some((t) => t.id === data.transaction.id);
+          return exists
+            ? prev.map((t) => (t.id === data.transaction.id ? data.transaction : t))
+            : [data.transaction, ...prev];
+        });
+      }
+      setNotice(
+        data.message ||
+          "UTR submitted and queued for verification. Plan activates once confirmed."
+      );
+      setUpiIntent(null);
+      setUtrNumber("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to submit UTR.");
+    } finally {
+      setGatewayLoading(null);
+    }
+  };
+
+  const handleCopyUpiId = async (vpa: string) => {
+    try {
+      await navigator.clipboard.writeText(vpa);
+      setCopiedUpi(true);
+      setTimeout(() => setCopiedUpi(false), 1800);
+    } catch {
+      // Clipboard unavailable
     }
   };
 
@@ -687,13 +799,43 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
               })}
             </div>
 
-            {/* Action Buttons: Razorpay Primary Transaction + Stripe Secondary */}
+            {/* Action Buttons: UPI Direct / Razorpay / Stripe */}
             <div className="space-y-3 pt-2 border-t border-slate-200">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleRazorpayCheckout(true)}
+                  disabled={gatewayLoading !== null}
+                  className="inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                >
+                  {gatewayLoading === "razorpay_upi" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Smartphone className="w-4 h-4" />
+                  )}
+                  Pay ₹{payableInrNow.toLocaleString()} via UPI (Razorpay)
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCreateUpiIntent}
+                  disabled={gatewayLoading !== null}
+                  className="inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-slate-900 bg-white hover:bg-slate-50 border border-slate-300 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                >
+                  {gatewayLoading === "upi_qr" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <QrCode className="w-4 h-4 text-blue-700" />
+                  )}
+                  Direct UPI QR &amp; UTR
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={handleRazorpayCheckout}
+                onClick={() => handleRazorpayCheckout(false)}
                 disabled={gatewayLoading !== null}
-                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
               >
                 {gatewayLoading === "razorpay" ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -732,19 +874,104 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
                 )}
               </div>
 
+              {/* Direct UPI QR & UTR Submission Panel */}
+              {upiIntent && (
+                <div className="mt-3 p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-4">
+                  <div className="flex flex-col sm:flex-row gap-4 items-center sm:items-start">
+                    <div className="p-2 bg-white border border-slate-200 rounded-md shrink-0">
+                      <img
+                        src={upiIntent.qrDataUrl}
+                        alt={`UPI QR Code for ${upiIntent.merchantUpiName}`}
+                        className="w-36 h-36 block"
+                      />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-2 text-xs">
+                      <p className="font-display text-sm font-bold text-slate-900">
+                        Scan with GPay, PhonePe, Paytm, or BHIM
+                      </p>
+                      <p className="font-mono tabular-nums text-slate-700">
+                        Amount: <strong className="text-slate-900">₹{upiIntent.amountInr.toLocaleString()}</strong>{" "}
+                        · Ref: <strong>{upiIntent.referenceId}</strong>
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono px-2.5 py-1 bg-white border border-slate-200 rounded text-slate-800">
+                          {upiIntent.merchantUpiId}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyUpiId(upiIntent.merchantUpiId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-slate-100 border border-slate-300 rounded font-medium text-slate-700 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          {copiedUpi ? "Copied" : "Copy UPI ID"}
+                        </button>
+                        <a
+                          href={upiIntent.upiUri}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded font-semibold whitespace-nowrap"
+                        >
+                          <Smartphone className="w-3 h-3" />
+                          Open UPI App
+                        </a>
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        After completing the transfer, submit your 12-digit UTR number below for verification.
+                      </p>
+                    </div>
+                  </div>
+
+                  <form
+                    onSubmit={handleSubmitUpiUtr}
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-3 border-t border-slate-200 text-xs"
+                  >
+                    <input
+                      type="text"
+                      required
+                      pattern="\d{12}"
+                      maxLength={12}
+                      value={utrNumber}
+                      onChange={(e) => setUtrNumber(e.target.value.replace(/\D/g, "").slice(0, 12))}
+                      placeholder="12-digit UTR number *"
+                      className="px-3 py-2 font-mono tabular-nums bg-white border border-slate-300 rounded focus:outline-none focus:border-blue-700"
+                    />
+                    <input
+                      type="text"
+                      value={payerVpa}
+                      onChange={(e) => setPayerVpa(e.target.value)}
+                      placeholder="Your UPI ID (optional)"
+                      className="px-3 py-2 font-mono bg-white border border-slate-300 rounded focus:outline-none focus:border-blue-700"
+                    />
+                    <button
+                      type="submit"
+                      disabled={gatewayLoading !== null || utrNumber.length !== 12}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded cursor-pointer"
+                    >
+                      {gatewayLoading === "upi_utr" && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      )}
+                      Submit UTR
+                    </button>
+                  </form>
+                </div>
+              )}
+
               {billingConfig &&
                 (!billingConfig.razorpayConfigured ||
+                  !billingConfig.upiConfigured ||
                   !billingConfig.stripeConfigured) && (
                   <p className="text-[11px] text-slate-500 leading-relaxed">
                     Gateway configuration:{" "}
                     {billingConfig.razorpayConfigured
-                      ? "Razorpay live/test ready"
-                      : "Set RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET in Settings > Secrets"}
+                      ? "Razorpay UPI ready"
+                      : "Set RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET"}
+                    {" · "}
+                    {billingConfig.upiConfigured
+                      ? "Direct UPI QR ready"
+                      : "Set MERCHANT_UPI_ID (for Direct UPI QR)"}
                     {" · "}
                     {billingConfig.stripeConfigured
                       ? "Stripe ready"
-                      : "Set STRIPE_SECRET_KEY in Settings > Secrets"}
-                    .
+                      : "Set STRIPE_SECRET_KEY"}{" "}
+                    in Settings &gt; Secrets.
                   </p>
                 )}
             </div>
@@ -756,35 +983,53 @@ export const AuthBillingModal: React.FC<AuthBillingModalProps> = ({
                   <Receipt className="w-3.5 h-3.5 text-slate-500" />
                   Recent Transactions
                 </div>
-                <div className="border border-slate-200 rounded-md overflow-hidden">
+                <div className="border border-slate-200 rounded-md overflow-hidden overflow-x-auto">
                   <table className="w-full text-left text-[11px]">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                       <tr>
                         <th className="py-2 px-3">Date</th>
-                        <th className="py-2 px-3">Plan / Gateway</th>
-                        <th className="py-2 px-3">Payment ID</th>
+                        <th className="py-2 px-3">Plan / Method</th>
+                        <th className="py-2 px-3">Payment / UTR ID</th>
+                        <th className="py-2 px-3">Status</th>
                         <th className="py-2 px-3 text-right">Amount</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-mono tabular-nums">
-                      {transactions.map((tx) => (
-                        <tr key={tx.id}>
-                          <td className="py-2 px-3 text-slate-600">
-                            {new Date(tx.createdAt).toLocaleDateString()}
-                          </td>
-                          <td className="py-2 px-3 font-sans text-slate-900">
-                            {tx.planName} · {tx.provider}
-                          </td>
-                          <td className="py-2 px-3 text-slate-600 truncate max-w-[140px]">
-                            {tx.paymentId}
-                          </td>
-                          <td className="py-2 px-3 text-right font-semibold text-emerald-700">
-                            {tx.currency === "INR"
-                              ? `₹${tx.amount.toLocaleString()}`
-                              : formatUsd(tx.amount)}
-                          </td>
-                        </tr>
-                      ))}
+                      {transactions.map((tx) => {
+                        const isPaid =
+                          tx.status === "captured" || tx.status === "paid";
+                        const statusLabel =
+                          tx.status === "captured" || tx.status === "paid"
+                            ? "Verified"
+                            : tx.status === "submitted_pending_review"
+                            ? "UTR Pending"
+                            : "Awaiting Pay";
+                        return (
+                          <tr key={tx.id}>
+                            <td className="py-2 px-3 text-slate-600">
+                              {new Date(tx.createdAt).toLocaleDateString()}
+                            </td>
+                            <td className="py-2 px-3 font-sans text-slate-900">
+                              {tx.planName} · {tx.provider.toUpperCase()}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600 truncate max-w-[140px]">
+                              {tx.utrNumber || tx.paymentId}
+                            </td>
+                            <td
+                              className={`py-2 px-3 font-sans font-semibold whitespace-nowrap ${
+                                isPaid ? "text-emerald-700" : "text-amber-700"
+                              }`}
+                            >
+                              {statusLabel}
+                            </td>
+                            <td className="py-2 px-3 text-right font-semibold text-slate-900">
+                              {tx.currency === "INR"
+                                ? `₹${tx.amount.toLocaleString()}`
+                                : formatUsd(tx.amount)}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

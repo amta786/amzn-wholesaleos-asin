@@ -7,8 +7,10 @@ import {
   AlertTriangle,
   XCircle,
   Loader2,
+  Lock,
 } from "lucide-react";
 import type { AsinRecord, CriterionStatus, ViabilityVerdict } from "../types/wholesale";
+import type { AuthUser, PlanId } from "../data/plans";
 import { computeAsinMetrics } from "../data/seedCatalog";
 import { PriceBsrChart } from "./PriceBsrChart";
 
@@ -16,8 +18,11 @@ interface AsinatorViewProps {
   watchlist: AsinRecord[];
   selectedAsinId: string;
   authToken: string;
+  currentUser: AuthUser;
   onSelectAsin: (id: string) => void;
   onSaveAsin: (record: AsinRecord) => void;
+  onUserUpdated: (user: AuthUser) => void;
+  onUpgradeRequired: (planId: PlanId) => void;
 }
 
 function verdictStyle(verdict: ViabilityVerdict): string {
@@ -47,9 +52,16 @@ export const AsinatorView: React.FC<AsinatorViewProps> = ({
   watchlist,
   selectedAsinId,
   authToken,
+  currentUser,
   onSelectAsin,
   onSaveAsin,
+  onUserUpdated,
+  onUpgradeRequired,
 }) => {
+  const ent = currentUser.entitlements;
+  const auditsUsed = currentUser.usage.asinAudits;
+  const auditsLimit = ent.maxAsinAuditsPerMonth;
+  const atAuditLimit = auditsLimit !== null && auditsUsed >= auditsLimit;
   const activeBase = useMemo(
     () => watchlist.find((a) => a.id === selectedAsinId) || watchlist[0],
     [watchlist, selectedAsinId]
@@ -165,6 +177,16 @@ export const AsinatorView: React.FC<AsinatorViewProps> = ({
   const totalPoNetProfit = Number((poUnits * liveMetrics.netProfit).toFixed(2));
 
   const handleRunAiAnalysis = async () => {
+    if (!ent.aiUnderwriting) {
+      setAiError("AI Product Intelligence requires the Growth Wholesale plan or higher.");
+      onUpgradeRequired("growth");
+      return;
+    }
+    if (atAuditLimit) {
+      setAiError(`Monthly ASIN audit limit (${auditsLimit}) reached on ${ent.planName}.`);
+      onUpgradeRequired(ent.planId === "starter" ? "growth" : "complete");
+      return;
+    }
     setAiLoading(true);
     setAiError(null);
     try {
@@ -190,7 +212,13 @@ export const AsinatorView: React.FC<AsinatorViewProps> = ({
       });
       const data = await response.json();
       if (!response.ok) {
+        if (response.status === 403 && data.requiredPlan) {
+          onUpgradeRequired(data.requiredPlan as PlanId);
+        }
         throw new Error(data.error || "Failed to run AI Product Intelligence.");
+      }
+      if (data.user) {
+        onUserUpdated(data.user);
       }
       setAiResult(data);
     } catch (err) {
@@ -255,8 +283,11 @@ export const AsinatorView: React.FC<AsinatorViewProps> = ({
             <h1 className="font-display text-xl font-bold text-slate-900">
               Asinator Viability &amp; Profit Engine
             </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              15-criteria Amazon FBA wholesale underwriting · Instant fee math + AI Product Intelligence
+            <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+              15-criteria FBA underwriting ·{" "}
+              {auditsLimit === null
+                ? `${auditsUsed} AI audits used (Unlimited)`
+                : `${auditsUsed} / ${auditsLimit} AI audits used this month`}
             </p>
           </div>
 
@@ -265,14 +296,26 @@ export const AsinatorView: React.FC<AsinatorViewProps> = ({
               type="button"
               onClick={handleRunAiAnalysis}
               disabled={aiLoading}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white disabled:opacity-60 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                !ent.aiUnderwriting || atAuditLimit
+                  ? "bg-slate-800 hover:bg-slate-900"
+                  : "bg-blue-700 hover:bg-blue-800"
+              }`}
             >
               {aiLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : !ent.aiUnderwriting || atAuditLimit ? (
+                <Lock className="w-3.5 h-3.5" />
               ) : (
                 <Sparkles className="w-3.5 h-3.5" />
               )}
-              {aiLoading ? "Underwriting ASIN..." : "Run AI Product Intelligence"}
+              {aiLoading
+                ? "Underwriting ASIN..."
+                : !ent.aiUnderwriting
+                ? "AI Underwriting (Growth+)"
+                : atAuditLimit
+                ? "Audit Limit Reached · Upgrade"
+                : "Run AI Product Intelligence"}
             </button>
 
             <button

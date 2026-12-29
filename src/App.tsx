@@ -9,6 +9,8 @@ import { BrandCoreView } from "./components/BrandCoreView";
 import { PerformanceMatrixView } from "./components/PerformanceMatrixView";
 import { BulkScannerView } from "./components/BulkScannerView";
 import { SupplierCrmView } from "./components/SupplierCrmView";
+import { AccountAccessView } from "./components/AccountAccessView";
+import { PlanUpgradeGate } from "./components/PlanUpgradeGate";
 import { AuthBillingModal } from "./components/AuthBillingModal";
 import { SEED_ASINS, SEED_BRANDS, SEED_SUPPLIERS } from "./data/seedCatalog";
 import {
@@ -16,7 +18,12 @@ import {
   SEED_CLIENTS,
   SEED_INVENTORY,
 } from "./data/b2bSeed";
-import type { AuthUser, BillingCycle, PlanId } from "./data/plans";
+import {
+  getRequiredPlanForModule,
+  type AuthUser,
+  type BillingCycle,
+  type PlanId,
+} from "./data/plans";
 import type {
   AsinRecord,
   B2BOrder,
@@ -381,80 +388,156 @@ export default function App() {
           brandsCount={brands.length}
           suppliersCount={suppliers.length}
         >
-          {activeModule === "orders" && (
-            <OrdersDashboardView
-              orders={orders}
-              clients={clients}
-              inventory={inventory}
-              prefilledClientId={prefilledClientId}
-              onCreateOrder={handleCreateOrder}
-              onCreateBulkOrders={handleCreateBulkOrders}
-              onBulkUpdateStatus={handleBulkUpdateOrderStatus}
-              onUpdateOrder={handleUpdateOrder}
-            />
-          )}
-
-          {activeModule === "inventory" && (
-            <InventoryTrackingView
-              inventory={inventory}
-              onAdjustStock={handleAdjustStock}
-              onAddInboundPo={handleAddInboundPo}
-              onReceiveInbound={handleReceiveInbound}
-              onAddInventoryItem={handleAddInventoryItem}
-            />
-          )}
-
-          {activeModule === "clients" && (
-            <ClientAccountsView
-              clients={clients}
-              onAddClient={handleAddClient}
-              onUpdateClient={handleUpdateClient}
-              onCreateOrderForClient={handleCreateOrderForClient}
-            />
-          )}
-
-          {activeModule === "asinator" && (
-            <AsinatorView
-              watchlist={watchlist}
-              selectedAsinId={selectedAsinId}
+          {activeModule === "account" ? (
+            <AccountAccessView
+              currentUser={currentUser}
               authToken={authToken}
-              onSelectAsin={setSelectedAsinId}
-              onSaveAsin={handleSaveAsin}
+              suppliersCount={suppliers.length}
+              onUserUpdated={(updated) => setCurrentUser(updated)}
+              onOpenBilling={(planId) =>
+                handleOpenAuth(
+                  "billing",
+                  planId || currentUser.planId,
+                  currentUser.billingCycle
+                )
+              }
             />
-          )}
-
-          {activeModule === "brandcore" && (
-            <BrandCoreView
-              brands={brands}
-              authToken={authToken}
-              onSaveBrand={handleSaveBrand}
-              onCreateSupplierFromBrand={handleCreateSupplierFromBrand}
+          ) : !currentUser.entitlements.allowedModules.includes(activeModule) ? (
+            <PlanUpgradeGate
+              featureName={
+                activeModule === "matrix"
+                  ? "Performance Matrix Comparison"
+                  : activeModule === "clients"
+                  ? "Client Accounts & Credit Tiers"
+                  : activeModule === "orders"
+                  ? "B2B Order Management"
+                  : activeModule === "inventory"
+                  ? "Inventory Status Tracking"
+                  : activeModule === "asinator"
+                  ? "Asinator Viability Engine"
+                  : activeModule === "brandcore"
+                  ? "BrandCore Risk Vetting"
+                  : activeModule === "scanner"
+                  ? "Bulk Catalog Scanner"
+                  : "Supplier Intelligence CRM"
+              }
+              description={
+                currentUser.entitlements.isExpired
+                  ? "Your 30-day free trial has ended. Activate your subscription via Razorpay or Stripe to immediately restore full access to your wholesale workspace."
+                  : `Your current ${currentUser.entitlements.planName} plan does not include access to this module. Upgrade to unlock it immediately with 50% off standard pricing.`
+              }
+              requiredPlanId={
+                currentUser.entitlements.isExpired
+                  ? currentUser.planId
+                  : getRequiredPlanForModule(activeModule)
+              }
+              currentPlanName={currentUser.entitlements.planName}
+              isExpired={currentUser.entitlements.isExpired}
+              onUpgrade={(planId) =>
+                handleOpenAuth("billing", planId, currentUser.billingCycle)
+              }
+              onOpenAccount={() => setActiveModule("account")}
             />
-          )}
+          ) : (
+            <>
+              {activeModule === "orders" && (
+                <OrdersDashboardView
+                  orders={orders}
+                  clients={clients}
+                  inventory={inventory}
+                  prefilledClientId={prefilledClientId}
+                  onCreateOrder={handleCreateOrder}
+                  onCreateBulkOrders={handleCreateBulkOrders}
+                  onBulkUpdateStatus={handleBulkUpdateOrderStatus}
+                  onUpdateOrder={handleUpdateOrder}
+                />
+              )}
 
-          {activeModule === "matrix" && (
-            <PerformanceMatrixView
-              watchlist={watchlist}
-              onInspectAsin={(id) => {
-                setSelectedAsinId(id);
-                setActiveModule("asinator");
-              }}
-              onRemoveAsin={handleRemoveAsin}
-            />
-          )}
+              {activeModule === "inventory" && (
+                <InventoryTrackingView
+                  inventory={inventory}
+                  onAdjustStock={handleAdjustStock}
+                  onAddInboundPo={handleAddInboundPo}
+                  onReceiveInbound={handleReceiveInbound}
+                  onAddInventoryItem={handleAddInventoryItem}
+                />
+              )}
 
-          {activeModule === "scanner" && (
-            <BulkScannerView onSaveScannedAsin={handleSaveAsin} />
-          )}
+              {activeModule === "clients" && (
+                <ClientAccountsView
+                  clients={clients}
+                  onAddClient={handleAddClient}
+                  onUpdateClient={handleUpdateClient}
+                  onCreateOrderForClient={handleCreateOrderForClient}
+                />
+              )}
 
-          {activeModule === "suppliers" && (
-            <SupplierCrmView
-              suppliers={suppliers}
-              onAddSupplier={handleAddSupplier}
-              onUpdateStage={handleUpdateSupplierStage}
-              onDeleteSupplier={handleDeleteSupplier}
-              prefilledBrand={prefilledSupplierBrand}
-            />
+              {activeModule === "asinator" && (
+                <AsinatorView
+                  watchlist={watchlist}
+                  selectedAsinId={selectedAsinId}
+                  authToken={authToken}
+                  currentUser={currentUser}
+                  onSelectAsin={setSelectedAsinId}
+                  onSaveAsin={handleSaveAsin}
+                  onUserUpdated={(updated) => setCurrentUser(updated)}
+                  onUpgradeRequired={(planId) =>
+                    handleOpenAuth("billing", planId, currentUser.billingCycle)
+                  }
+                />
+              )}
+
+              {activeModule === "brandcore" && (
+                <BrandCoreView
+                  brands={brands}
+                  authToken={authToken}
+                  currentUser={currentUser}
+                  onSaveBrand={handleSaveBrand}
+                  onCreateSupplierFromBrand={handleCreateSupplierFromBrand}
+                  onUserUpdated={(updated) => setCurrentUser(updated)}
+                  onUpgradeRequired={(planId) =>
+                    handleOpenAuth("billing", planId, currentUser.billingCycle)
+                  }
+                />
+              )}
+
+              {activeModule === "matrix" && (
+                <PerformanceMatrixView
+                  watchlist={watchlist}
+                  onInspectAsin={(id) => {
+                    setSelectedAsinId(id);
+                    setActiveModule("asinator");
+                  }}
+                  onRemoveAsin={handleRemoveAsin}
+                />
+              )}
+
+              {activeModule === "scanner" && (
+                <BulkScannerView
+                  maxBulkScanRows={currentUser.entitlements.maxBulkScanRows}
+                  planName={currentUser.entitlements.planName}
+                  onSaveScannedAsin={handleSaveAsin}
+                  onUpgradeRequired={(planId) =>
+                    handleOpenAuth("billing", planId, currentUser.billingCycle)
+                  }
+                />
+              )}
+
+              {activeModule === "suppliers" && (
+                <SupplierCrmView
+                  suppliers={suppliers}
+                  maxSuppliers={currentUser.entitlements.maxSuppliers}
+                  planName={currentUser.entitlements.planName}
+                  onAddSupplier={handleAddSupplier}
+                  onUpdateStage={handleUpdateSupplierStage}
+                  onDeleteSupplier={handleDeleteSupplier}
+                  onUpgradeRequired={(planId) =>
+                    handleOpenAuth("billing", planId, currentUser.billingCycle)
+                  }
+                  prefilledBrand={prefilledSupplierBrand}
+                />
+              )}
+            </>
           )}
         </WorkspaceLayout>
       )}

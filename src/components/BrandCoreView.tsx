@@ -1,12 +1,16 @@
 import React, { useState } from "react";
-import { ShieldCheck, Sparkles, Loader2, ArrowUpRight, AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
+import { ShieldCheck, Sparkles, Loader2, ArrowUpRight, AlertTriangle, CheckCircle2, XCircle, Lock } from "lucide-react";
 import type { BrandRiskRating, BrandVetReport, BrandVerdict } from "../types/wholesale";
+import type { AuthUser, PlanId } from "../data/plans";
 
 interface BrandCoreViewProps {
   brands: BrandVetReport[];
   authToken: string;
+  currentUser: AuthUser;
   onSaveBrand: (report: BrandVetReport) => void;
   onCreateSupplierFromBrand: (brand: BrandVetReport) => void;
+  onUserUpdated: (user: AuthUser) => void;
+  onUpgradeRequired: (planId: PlanId) => void;
 }
 
 function brandVerdictClass(verdict: BrandVerdict): string {
@@ -33,9 +37,16 @@ function riskIcon(rating: BrandRiskRating) {
 export const BrandCoreView: React.FC<BrandCoreViewProps> = ({
   brands,
   authToken,
+  currentUser,
   onSaveBrand,
   onCreateSupplierFromBrand,
+  onUserUpdated,
+  onUpgradeRequired,
 }) => {
+  const ent = currentUser.entitlements;
+  const brandAuditsUsed = currentUser.usage.brandAudits;
+  const brandAuditsLimit = ent.maxBrandAuditsPerMonth;
+  const atBrandLimit = brandAuditsLimit !== null && brandAuditsUsed >= brandAuditsLimit;
   const [selectedId, setSelectedId] = useState(brands[0]?.id || "");
   const activeBrand = brands.find((b) => b.id === selectedId) || brands[0];
 
@@ -54,6 +65,16 @@ export const BrandCoreView: React.FC<BrandCoreViewProps> = ({
   const handleVetNewBrand = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!brandName.trim()) return;
+    if (!ent.aiUnderwriting) {
+      setError("AI BrandCore risk vetting requires the Growth Wholesale plan or higher.");
+      onUpgradeRequired("growth");
+      return;
+    }
+    if (atBrandLimit) {
+      setError(`Monthly BrandCore audit limit (${brandAuditsLimit}) reached on ${ent.planName}.`);
+      onUpgradeRequired(ent.planId === "starter" ? "growth" : "complete");
+      return;
+    }
 
     setLoading(true);
     setError(null);
@@ -77,7 +98,13 @@ export const BrandCoreView: React.FC<BrandCoreViewProps> = ({
       });
       const data = await response.json();
       if (!response.ok) {
+        if (response.status === 403 && data.requiredPlan) {
+          onUpgradeRequired(data.requiredPlan as PlanId);
+        }
         throw new Error(data.error || "Failed to vet brand.");
+      }
+      if (data.user) {
+        onUserUpdated(data.user);
       }
 
       const newReport: BrandVetReport = {
@@ -211,14 +238,26 @@ export const BrandCoreView: React.FC<BrandCoreViewProps> = ({
             <button
               type="submit"
               disabled={loading || !brandName.trim()}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-60 rounded-md transition-colors cursor-pointer"
+              className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-white disabled:opacity-60 rounded-md transition-colors cursor-pointer ${
+                !ent.aiUnderwriting || atBrandLimit
+                  ? "bg-slate-800 hover:bg-slate-900"
+                  : "bg-blue-700 hover:bg-blue-800"
+              }`}
             >
               {loading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : !ent.aiUnderwriting || atBrandLimit ? (
+                <Lock className="w-3.5 h-3.5" />
               ) : (
                 <Sparkles className="w-3.5 h-3.5" />
               )}
-              {loading ? "Vetting Brand..." : "Run BrandCore Audit"}
+              {loading
+                ? "Vetting Brand..."
+                : !ent.aiUnderwriting
+                ? "AI Audit (Growth+)"
+                : atBrandLimit
+                ? "Limit Reached · Upgrade"
+                : "Run BrandCore Audit"}
             </button>
           </div>
         </form>
@@ -296,10 +335,23 @@ export const BrandCoreView: React.FC<BrandCoreViewProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => onCreateSupplierFromBrand(activeBrand)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={() => {
+                      if (!ent.outreachBridge) {
+                        onUpgradeRequired("complete");
+                        return;
+                      }
+                      onCreateSupplierFromBrand(activeBrand);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      ent.outreachBridge
+                        ? "bg-slate-900 hover:bg-slate-800"
+                        : "bg-slate-600 hover:bg-slate-700"
+                    }`}
                   >
-                    Send to Supplier CRM
+                    {!ent.outreachBridge && <Lock className="w-3.5 h-3.5" />}
+                    {ent.outreachBridge
+                      ? "Send to Supplier CRM"
+                      : "Supplier Bridge (Complete+)"}
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </button>
                 </div>

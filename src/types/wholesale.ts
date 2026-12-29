@@ -137,7 +137,8 @@ export type WorkspaceModule =
   | "brandcore"
   | "matrix"
   | "scanner"
-  | "suppliers";
+  | "suppliers"
+  | "account";
 
 export type OrderStatus =
   | "Pending Approval"

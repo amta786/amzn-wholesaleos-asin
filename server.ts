@@ -6,6 +6,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 import { GoogleGenAI } from "@google/genai";
+import QRCode from "qrcode";
 
 dotenv.config();
 
@@ -88,7 +89,7 @@ interface PendingRazorpayOrder {
 interface StoredTransaction {
   id: string;
   userId: string;
-  provider: "razorpay" | "stripe";
+  provider: "razorpay" | "stripe" | "upi";
   orderId: string;
   paymentId: string;
   planId: PlanId;
@@ -96,15 +97,138 @@ interface StoredTransaction {
   billingCycle: BillingCycle;
   amount: number;
   currency: "INR" | "USD";
-  status: "captured" | "paid";
+  status: "captured" | "paid" | "pending_verification" | "submitted_pending_review";
+  utrNumber?: string;
+  payerVpa?: string;
   createdAt: string;
 }
+
+interface UserUsageStats {
+  periodKey: string;
+  asinAudits: number;
+  brandAudits: number;
+  bulkRowsScanned: number;
+}
+
+interface PlanEntitlements {
+  planId: PlanId;
+  planName: string;
+  isExpired: boolean;
+  maxAsinAuditsPerMonth: number | null;
+  maxBrandAuditsPerMonth: number | null;
+  maxBulkScanRows: number;
+  maxSuppliers: number | null;
+  maxSeats: number | null;
+  aiUnderwriting: boolean;
+  performanceMatrix: boolean;
+  b2bClients: boolean;
+  outreachBridge: boolean;
+  multiBrandMonitoring: boolean;
+  allowedModules: string[];
+}
+
+const SERVER_ENTITLEMENTS: Record<PlanId, Omit<PlanEntitlements, "isExpired">> = {
+  starter: {
+    planId: "starter",
+    planName: "Starter Sourcing",
+    maxAsinAuditsPerMonth: 250,
+    maxBrandAuditsPerMonth: 25,
+    maxBulkScanRows: 1500,
+    maxSuppliers: 50,
+    maxSeats: 1,
+    aiUnderwriting: false,
+    performanceMatrix: false,
+    b2bClients: false,
+    outreachBridge: false,
+    multiBrandMonitoring: false,
+    allowedModules: ["orders", "inventory", "asinator", "brandcore", "scanner", "suppliers", "account"],
+  },
+  growth: {
+    planId: "growth",
+    planName: "Growth Wholesale",
+    maxAsinAuditsPerMonth: 1500,
+    maxBrandAuditsPerMonth: 100,
+    maxBulkScanRows: 10000,
+    maxSuppliers: null,
+    maxSeats: 2,
+    aiUnderwriting: true,
+    performanceMatrix: true,
+    b2bClients: true,
+    outreachBridge: false,
+    multiBrandMonitoring: false,
+    allowedModules: [
+      "orders",
+      "inventory",
+      "clients",
+      "asinator",
+      "brandcore",
+      "matrix",
+      "scanner",
+      "suppliers",
+      "account",
+    ],
+  },
+  complete: {
+    planId: "complete",
+    planName: "WholesaleOS Complete",
+    maxAsinAuditsPerMonth: null,
+    maxBrandAuditsPerMonth: null,
+    maxBulkScanRows: 25000,
+    maxSuppliers: null,
+    maxSeats: 5,
+    aiUnderwriting: true,
+    performanceMatrix: true,
+    b2bClients: true,
+    outreachBridge: true,
+    multiBrandMonitoring: false,
+    allowedModules: [
+      "orders",
+      "inventory",
+      "clients",
+      "asinator",
+      "brandcore",
+      "matrix",
+      "scanner",
+      "suppliers",
+      "account",
+    ],
+  },
+  enterprise: {
+    planId: "enterprise",
+    planName: "Enterprise Desk",
+    maxAsinAuditsPerMonth: null,
+    maxBrandAuditsPerMonth: null,
+    maxBulkScanRows: 100000,
+    maxSuppliers: null,
+    maxSeats: null,
+    aiUnderwriting: true,
+    performanceMatrix: true,
+    b2bClients: true,
+    outreachBridge: true,
+    multiBrandMonitoring: true,
+    allowedModules: [
+      "orders",
+      "inventory",
+      "clients",
+      "asinator",
+      "brandcore",
+      "matrix",
+      "scanner",
+      "suppliers",
+      "account",
+    ],
+  },
+};
 
 interface StoredUser {
   id: string;
   name: string;
   email: string;
   companyName: string;
+  phone?: string;
+  roleTitle?: string;
+  country?: string;
+  marketplace?: string;
   passwordHash: string;
   planId: PlanId;
   billingCycle: BillingCycle;
@@ -112,6 +236,8 @@ interface StoredUser {
   paymentProvider: PaymentProvider;
   trialEndsAt: string;
   createdAt: string;
+  updatedAt?: string;
+  usage?: UserUsageStats;
   pendingRazorpayOrderId?: string;
   pendingRazorpayOrder?: PendingRazorpayOrder;
 }
@@ -121,12 +247,19 @@ interface PublicUser {
   name: string;
   email: string;
   companyName: string;
+  phone: string;
+  roleTitle: string;
+  country: string;
+  marketplace: string;
   planId: PlanId;
   billingCycle: BillingCycle;
   subscriptionStatus: "trialing" | "active" | "expired";
   paymentProvider: PaymentProvider;
   trialEndsAt: string;
   createdAt: string;
+  updatedAt: string;
+  usage: UserUsageStats;
+  entitlements: PlanEntitlements;
 }
 
 interface AuthenticatedRequest extends Request {
@@ -162,16 +295,20 @@ function loadTransactions(): StoredTransaction[] {
   }
 }
 
+function saveTransactions(list: StoredTransaction[]): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  fs.writeFileSync(TRANSACTIONS_DB_PATH, JSON.stringify(list, null, 2), "utf-8");
+}
+
 function appendTransaction(tx: StoredTransaction): void {
   const existing = loadTransactions();
   if (existing.some((item) => item.paymentId === tx.paymentId && item.provider === tx.provider)) {
     return;
   }
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
   existing.unshift(tx);
-  fs.writeFileSync(TRANSACTIONS_DB_PATH, JSON.stringify(existing, null, 2), "utf-8");
+  saveTransactions(existing);
 }
 
 function hashPassword(password: string): string {
@@ -233,6 +370,47 @@ function verifySessionToken(token: string): { sub: string; email: string } | nul
   }
 }
 
+function currentPeriodKey(): string {
+  return new Date().toISOString().slice(0, 7);
+}
+
+function normalizeUsage(u: StoredUser): UserUsageStats {
+  const periodKey = currentPeriodKey();
+  if (!u.usage || u.usage.periodKey !== periodKey) {
+    return { periodKey, asinAudits: 0, brandAudits: 0, bulkRowsScanned: 0 };
+  }
+  return {
+    periodKey,
+    asinAudits: Math.max(0, Number(u.usage.asinAudits) || 0),
+    brandAudits: Math.max(0, Number(u.usage.brandAudits) || 0),
+    bulkRowsScanned: Math.max(0, Number(u.usage.bulkRowsScanned) || 0),
+  };
+}
+
+function computeEntitlements(
+  planId: PlanId,
+  effectiveStatus: "trialing" | "active" | "expired"
+): PlanEntitlements {
+  const base = SERVER_ENTITLEMENTS[planId] || SERVER_ENTITLEMENTS.starter;
+  if (effectiveStatus === "expired") {
+    return {
+      ...base,
+      isExpired: true,
+      maxAsinAuditsPerMonth: 0,
+      maxBrandAuditsPerMonth: 0,
+      maxBulkScanRows: 0,
+      maxSuppliers: 0,
+      aiUnderwriting: false,
+      performanceMatrix: false,
+      b2bClients: false,
+      outreachBridge: false,
+      multiBrandMonitoring: false,
+      allowedModules: ["account"],
+    };
+  }
+  return { ...base, isExpired: false };
+}
+
 function toPublicUser(u: StoredUser): PublicUser {
   const effectiveStatus =
     u.subscriptionStatus === "trialing" &&
@@ -245,13 +423,35 @@ function toPublicUser(u: StoredUser): PublicUser {
     name: u.name,
     email: u.email,
     companyName: u.companyName,
+    phone: u.phone || "",
+    roleTitle: u.roleTitle || "Wholesale Buyer",
+    country: u.country || "United States",
+    marketplace: u.marketplace || "Amazon US (.com)",
     planId: u.planId,
     billingCycle: u.billingCycle,
     subscriptionStatus: effectiveStatus,
     paymentProvider: u.paymentProvider,
     trialEndsAt: u.trialEndsAt,
     createdAt: u.createdAt,
+    updatedAt: u.updatedAt || u.createdAt,
+    usage: normalizeUsage(u),
+    entitlements: computeEntitlements(u.planId, effectiveStatus),
   };
+}
+
+function incrementUserUsage(
+  userId: string,
+  field: "asinAudits" | "brandAudits" | "bulkRowsScanned",
+  delta: number
+): StoredUser | null {
+  const users = loadUsers();
+  const idx = users.findIndex((u) => u.id === userId);
+  if (idx < 0) return null;
+  const usage = normalizeUsage(users[idx]);
+  usage[field] = Math.max(0, usage[field] + delta);
+  users[idx] = { ...users[idx], usage, updatedAt: new Date().toISOString() };
+  saveUsers(users);
+  return users[idx];
 }
 
 function requireAuth(
@@ -421,17 +621,150 @@ app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ user: toPublicUser(req.authUser!) });
 });
 
+app.patch("/api/auth/profile", requireAuth, (req: AuthenticatedRequest, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const cleanName = typeof body.name === "string" ? body.name.trim() : "";
+  const cleanCompany =
+    typeof body.companyName === "string" ? body.companyName.trim() : "";
+  const cleanPhone = typeof body.phone === "string" ? body.phone.trim() : "";
+  const cleanRole =
+    typeof body.roleTitle === "string" ? body.roleTitle.trim() : "";
+  const cleanCountry =
+    typeof body.country === "string" ? body.country.trim() : "";
+  const cleanMarketplace =
+    typeof body.marketplace === "string" ? body.marketplace.trim() : "";
+
+  if (cleanName.length < 2 || cleanName.length > 100) {
+    res.status(400).json({ error: "Full name must be between 2 and 100 characters." });
+    return;
+  }
+  if (cleanCompany.length > 120 || cleanPhone.length > 40 || cleanRole.length > 80 || cleanCountry.length > 80 || cleanMarketplace.length > 80) {
+    res.status(400).json({ error: "One or more profile fields exceed allowed length." });
+    return;
+  }
+
+  const users = loadUsers();
+  const idx = users.findIndex((u) => u.id === req.authUser!.id);
+  if (idx < 0) {
+    res.status(404).json({ error: "Account not found." });
+    return;
+  }
+
+  users[idx] = {
+    ...users[idx],
+    name: cleanName,
+    companyName: cleanCompany || "Wholesale Buyer",
+    phone: cleanPhone,
+    roleTitle: cleanRole || "Wholesale Buyer",
+    country: cleanCountry || "United States",
+    marketplace: cleanMarketplace || "Amazon US (.com)",
+    updatedAt: new Date().toISOString(),
+  };
+  saveUsers(users);
+  res.json({ user: toPublicUser(users[idx]) });
+});
+
+app.post(
+  "/api/auth/change-password",
+  requireAuth,
+  (req: AuthenticatedRequest, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const currentPassword =
+      typeof body.currentPassword === "string" ? body.currentPassword : "";
+    const newPassword =
+      typeof body.newPassword === "string" ? body.newPassword : "";
+
+    if (!currentPassword || !newPassword) {
+      res.status(400).json({ error: "Current and new passwords are required." });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res
+        .status(400)
+        .json({ error: "New password must be between 8 and 128 characters." });
+      return;
+    }
+
+    const users = loadUsers();
+    const idx = users.findIndex((u) => u.id === req.authUser!.id);
+    if (idx < 0) {
+      res.status(404).json({ error: "Account not found." });
+      return;
+    }
+    if (!verifyPassword(currentPassword, users[idx].passwordHash)) {
+      res.status(401).json({ error: "Current password is incorrect." });
+      return;
+    }
+
+    users[idx] = {
+      ...users[idx],
+      passwordHash: hashPassword(newPassword),
+      updatedAt: new Date().toISOString(),
+    };
+    saveUsers(users);
+    res.json({ ok: true });
+  }
+);
+
+app.post(
+  "/api/usage/record",
+  requireAuth,
+  requireActiveEntitlement,
+  (req: AuthenticatedRequest, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const action = body.action;
+    const rawCount = Number(body.count ?? 1);
+    const count = Number.isFinite(rawCount) ? Math.max(1, Math.min(100000, Math.floor(rawCount))) : 1;
+
+    const user = req.authUser!;
+    const pub = toPublicUser(user);
+    const ent = pub.entitlements;
+
+    if (action === "bulk_scan") {
+      if (count > ent.maxBulkScanRows) {
+        res.status(403).json({
+          error: `Your ${ent.planName} plan supports up to ${ent.maxBulkScanRows.toLocaleString()} SKUs per CSV batch.`,
+          requiredPlan: count <= 10000 ? "growth" : count <= 25000 ? "complete" : "enterprise",
+        });
+        return;
+      }
+      const updated = incrementUserUsage(user.id, "bulkRowsScanned", count);
+      res.json({ user: updated ? toPublicUser(updated) : pub });
+      return;
+    }
+
+    if (action === "asin_audit") {
+      if (ent.maxAsinAuditsPerMonth !== null && pub.usage.asinAudits + count > ent.maxAsinAuditsPerMonth) {
+        res.status(403).json({
+          error: `Monthly ASIN audit limit (${ent.maxAsinAuditsPerMonth}) reached on ${ent.planName}.`,
+          requiredPlan: ent.planId === "starter" ? "growth" : "complete",
+        });
+        return;
+      }
+      const updated = incrementUserUsage(user.id, "asinAudits", count);
+      res.json({ user: updated ? toPublicUser(updated) : pub });
+      return;
+    }
+
+    res.status(400).json({ error: "Unsupported usage action." });
+  }
+);
+
 /* ---------------- Billing & Payment Routes (Stripe + Razorpay) ---------------- */
 
 app.get("/api/billing/config", (_req, res) => {
   const razorpayKeyId = process.env.RAZORPAY_KEY_ID?.trim() || null;
   const razorpaySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || null;
   const stripeSecret = process.env.STRIPE_SECRET_KEY?.trim() || null;
+  const merchantUpiId = process.env.MERCHANT_UPI_ID?.trim() || null;
+  const merchantUpiName = process.env.MERCHANT_UPI_NAME?.trim() || "WholesaleOS";
 
   res.json({
     stripeConfigured: Boolean(stripeSecret),
     razorpayConfigured: Boolean(razorpayKeyId && razorpaySecret),
     razorpayKeyId: razorpayKeyId && razorpaySecret ? razorpayKeyId : null,
+    upiConfigured: Boolean(merchantUpiId),
+    merchantUpiName: merchantUpiId ? merchantUpiName : null,
   });
 });
 
@@ -858,6 +1191,161 @@ app.post(
   }
 );
 
+const VPA_REGEX = /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z]{2,64}$/;
+
+app.post(
+  "/api/billing/upi/create-intent",
+  requireAuth,
+  async (req: AuthenticatedRequest, res) => {
+    const merchantUpiId = process.env.MERCHANT_UPI_ID?.trim() || "";
+    const merchantUpiName =
+      process.env.MERCHANT_UPI_NAME?.trim() || "WholesaleOS";
+
+    if (!merchantUpiId || !VPA_REGEX.test(merchantUpiId)) {
+      res.status(503).json({
+        error:
+          "Direct UPI QR is not configured yet. Add MERCHANT_UPI_ID (and optional MERCHANT_UPI_NAME) in Settings > Secrets, or pay via Razorpay UPI once Razorpay keys are added.",
+        missingSecret: "MERCHANT_UPI_ID",
+      });
+      return;
+    }
+
+    const user = req.authUser!;
+    const planId = resolvePlanId(req.body?.planId ?? user.planId);
+    const billingCycle = resolveBillingCycle(
+      req.body?.billingCycle ?? user.billingCycle
+    );
+    const plan = SERVER_PLANS[planId];
+    const amountInr =
+      billingCycle === "annual" ? plan.annualMonthlyInr * 12 : plan.monthlyInr;
+
+    const referenceId = `WOSUPI${crypto.randomBytes(5).toString("hex").toUpperCase()}`;
+    const note = `WholesaleOS ${plan.name} ${billingCycle}`;
+    const upiParams = new URLSearchParams({
+      pa: merchantUpiId,
+      pn: merchantUpiName,
+      am: amountInr.toFixed(2),
+      cu: "INR",
+      tn: note,
+      tr: referenceId,
+    });
+    const upiUri = `upi://pay?${upiParams.toString()}`;
+
+    try {
+      const qrDataUrl = await QRCode.toDataURL(upiUri, {
+        width: 240,
+        margin: 2,
+        errorCorrectionLevel: "M",
+        color: { dark: "#0F172A", light: "#FFFFFF" },
+      });
+
+      const tx: StoredTransaction = {
+        id: `tx_${crypto.randomUUID()}`,
+        userId: user.id,
+        provider: "upi",
+        orderId: referenceId,
+        paymentId: referenceId,
+        planId,
+        planName: plan.name,
+        billingCycle,
+        amount: amountInr,
+        currency: "INR",
+        status: "pending_verification",
+        createdAt: new Date().toISOString(),
+      };
+      appendTransaction(tx);
+
+      res.json({
+        transactionId: tx.id,
+        referenceId,
+        merchantUpiId,
+        merchantUpiName,
+        amountInr,
+        currency: "INR",
+        planId,
+        planName: plan.name,
+        billingCycle,
+        upiUri,
+        qrDataUrl,
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : "Unable to generate UPI QR code.",
+      });
+    }
+  }
+);
+
+app.post(
+  "/api/billing/upi/submit-utr",
+  requireAuth,
+  (req: AuthenticatedRequest, res) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const transactionId =
+      typeof body.transactionId === "string" ? body.transactionId.trim() : "";
+    const utrNumber =
+      typeof body.utrNumber === "string" ? body.utrNumber.trim() : "";
+    const payerVpa =
+      typeof body.payerVpa === "string" ? body.payerVpa.trim().toLowerCase() : "";
+
+    if (!transactionId) {
+      res.status(400).json({ error: "UPI transaction reference is required." });
+      return;
+    }
+    if (!/^\d{12}$/.test(utrNumber)) {
+      res.status(400).json({
+        error: "Please enter a valid 12-digit UPI UTR / Reference Number.",
+      });
+      return;
+    }
+    if (payerVpa && !VPA_REGEX.test(payerVpa)) {
+      res.status(400).json({
+        error: "Please enter a valid UPI ID (for example, name@okhdfcbank).",
+      });
+      return;
+    }
+
+    const userId = req.authUser!.id;
+    const list = loadTransactions();
+    const idx = list.findIndex(
+      (tx) => tx.id === transactionId && tx.userId === userId && tx.provider === "upi"
+    );
+    if (idx < 0) {
+      res.status(404).json({ error: "UPI transaction not found for this account." });
+      return;
+    }
+    if (list[idx].status === "captured" || list[idx].status === "paid") {
+      res.status(409).json({ error: "This UPI transaction is already verified." });
+      return;
+    }
+    if (list.some((tx, i) => i !== idx && tx.utrNumber === utrNumber)) {
+      res.status(409).json({
+        error: "This 12-digit UTR number has already been submitted on another transaction.",
+      });
+      return;
+    }
+
+    list[idx] = {
+      ...list[idx],
+      paymentId: utrNumber,
+      utrNumber,
+      payerVpa: payerVpa || undefined,
+      status: "submitted_pending_review",
+    };
+    saveTransactions(list);
+
+    res.json({
+      transaction: list[idx],
+      message:
+        "UTR recorded and queued for merchant verification. Your plan will activate once the bank transfer is confirmed.",
+    });
+  }
+);
+
 app.get(
   "/api/billing/transactions",
   requireAuth,
@@ -901,6 +1389,26 @@ app.post(
   requireAuth,
   requireActiveEntitlement,
   async (req: AuthenticatedRequest, res) => {
+    const pubUser = toPublicUser(req.authUser!);
+    if (!pubUser.entitlements.aiUnderwriting) {
+      res.status(403).json({
+        error:
+          "AI Product Intelligence underwriting requires the Growth Wholesale plan or higher. Upgrade to unlock AI underwriting.",
+        requiredPlan: "growth",
+      });
+      return;
+    }
+    if (
+      pubUser.entitlements.maxAsinAuditsPerMonth !== null &&
+      pubUser.usage.asinAudits >= pubUser.entitlements.maxAsinAuditsPerMonth
+    ) {
+      res.status(403).json({
+        error: `Monthly ASIN audit limit (${pubUser.entitlements.maxAsinAuditsPerMonth}) reached on ${pubUser.entitlements.planName}. Upgrade for more monthly audits.`,
+        requiredPlan: pubUser.planId === "starter" ? "growth" : "complete",
+      });
+      return;
+    }
+
     if (!process.env.GEMINI_API_KEY) {
       res.status(500).json({
         error: "GEMINI_API_KEY is not configured in environment secrets.",
@@ -1018,7 +1526,11 @@ Score all 15 criteria accurately against real Amazon FBA wholesale standards (ta
       }
 
       const parsed = JSON.parse(rawText);
-      res.json(parsed);
+      const updatedUser = incrementUserUsage(req.authUser!.id, "asinAudits", 1);
+      res.json({
+        ...parsed,
+        user: updatedUser ? toPublicUser(updatedUser) : pubUser,
+      });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to analyze ASIN";
@@ -1032,6 +1544,26 @@ app.post(
   requireAuth,
   requireActiveEntitlement,
   async (req: AuthenticatedRequest, res) => {
+    const pubUser = toPublicUser(req.authUser!);
+    if (!pubUser.entitlements.aiUnderwriting) {
+      res.status(403).json({
+        error:
+          "AI BrandCore risk vetting requires the Growth Wholesale plan or higher. Upgrade to unlock automated brand audits.",
+        requiredPlan: "growth",
+      });
+      return;
+    }
+    if (
+      pubUser.entitlements.maxBrandAuditsPerMonth !== null &&
+      pubUser.usage.brandAudits >= pubUser.entitlements.maxBrandAuditsPerMonth
+    ) {
+      res.status(403).json({
+        error: `Monthly BrandCore audit limit (${pubUser.entitlements.maxBrandAuditsPerMonth}) reached on ${pubUser.entitlements.planName}. Upgrade for higher quotas.`,
+        requiredPlan: pubUser.planId === "starter" ? "growth" : "complete",
+      });
+      return;
+    }
+
     if (!process.env.GEMINI_API_KEY) {
       res.status(500).json({
         error: "GEMINI_API_KEY is not configured in environment secrets.",
@@ -1127,7 +1659,11 @@ Evaluate these 11 BrandCore parameters:
       }
 
       const parsed = JSON.parse(rawText);
-      res.json(parsed);
+      const updatedUser = incrementUserUsage(req.authUser!.id, "brandAudits", 1);
+      res.json({
+        ...parsed,
+        user: updatedUser ? toPublicUser(updatedUser) : pubUser,
+      });
     } catch (err) {
       const message =
         err instanceof Error ? err.message : "Failed to vet brand";

@@ -1,12 +1,16 @@
 import React, { useMemo, useState } from "react";
-import { Plus, Trash2, Building2 } from "lucide-react";
+import { Plus, Trash2, Building2, Lock } from "lucide-react";
 import type { SupplierRecord, SupplierStage } from "../types/wholesale";
+import type { PlanId } from "../data/plans";
 
 interface SupplierCrmViewProps {
   suppliers: SupplierRecord[];
+  maxSuppliers: number | null;
+  planName: string;
   onAddSupplier: (supplier: SupplierRecord) => void;
   onUpdateStage: (id: string, stage: SupplierStage) => void;
   onDeleteSupplier: (id: string) => void;
+  onUpgradeRequired: (planId: PlanId) => void;
   prefilledBrand?: string;
 }
 
@@ -33,11 +37,15 @@ function stageStyle(stage: SupplierStage): string {
 
 export const SupplierCrmView: React.FC<SupplierCrmViewProps> = ({
   suppliers,
+  maxSuppliers,
+  planName,
   onAddSupplier,
   onUpdateStage,
   onDeleteSupplier,
+  onUpgradeRequired,
   prefilledBrand,
 }) => {
+  const atSupplierLimit = maxSuppliers !== null && suppliers.length >= maxSuppliers;
   const [stageFilter, setStageFilter] = useState<string>("All");
   const [showAddForm, setShowAddForm] = useState<boolean>(Boolean(prefilledBrand));
 
@@ -62,6 +70,10 @@ export const SupplierCrmView: React.FC<SupplierCrmViewProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!companyName.trim()) return;
+    if (atSupplierLimit) {
+      onUpgradeRequired("growth");
+      return;
+    }
 
     const record: SupplierRecord = {
       id: `sup-${Date.now()}`,
@@ -97,7 +109,7 @@ export const SupplierCrmView: React.FC<SupplierCrmViewProps> = ({
               Supplier Intelligence CRM
             </h1>
             <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
-              {suppliers.length} Distributor Accounts ·{" "}
+              {suppliers.length} / {maxSuppliers === null ? "Unlimited" : maxSuppliers} Distributor Accounts ({planName}) ·{" "}
               {
                 suppliers.filter(
                   (s) => s.stage === "Account Approved" || s.stage === "Active Ordering"
@@ -109,11 +121,29 @@ export const SupplierCrmView: React.FC<SupplierCrmViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowAddForm((v) => !v)}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => {
+              if (atSupplierLimit && !showAddForm) {
+                onUpgradeRequired("growth");
+                return;
+              }
+              setShowAddForm((v) => !v);
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              atSupplierLimit && !showAddForm
+                ? "bg-slate-800 hover:bg-slate-900"
+                : "bg-blue-700 hover:bg-blue-800"
+            }`}
           >
-            <Plus className="w-3.5 h-3.5" />
-            {showAddForm ? "Close Form" : "Add Supplier Account"}
+            {atSupplierLimit && !showAddForm ? (
+              <Lock className="w-3.5 h-3.5" />
+            ) : (
+              <Plus className="w-3.5 h-3.5" />
+            )}
+            {showAddForm
+              ? "Close Form"
+              : atSupplierLimit
+              ? "Limit Reached · Upgrade"
+              : "Add Supplier Account"}
           </button>
         </div>
 

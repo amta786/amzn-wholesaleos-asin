@@ -13,6 +13,8 @@ import {
   X,
   CreditCard,
   LogOut,
+  UserCog,
+  Lock,
 } from "lucide-react";
 import { PRICING_PLANS, type AuthUser } from "../data/plans";
 import type { WorkspaceModule } from "../types/wholesale";
@@ -100,6 +102,17 @@ const NAV_SECTIONS: {
       },
     ],
   },
+  {
+    group: "Account & Plan",
+    items: [
+      {
+        id: "account",
+        label: "Account & Access",
+        subtitle: "Profile, Quotas & Billing",
+        icon: UserCog,
+      },
+    ],
+  },
 ];
 
 export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
@@ -169,6 +182,9 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
                   const Icon = item.icon;
                   const active = item.id === activeModule;
                   const count = getCountForModule(item.id);
+                  const isLocked =
+                    item.id !== "account" &&
+                    !currentUser.entitlements.allowedModules.includes(item.id);
 
                   return (
                     <button
@@ -178,13 +194,19 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
                       className={`w-full flex items-center justify-between px-3 py-2 rounded-md text-left transition-colors cursor-pointer ${
                         active
                           ? "bg-slate-900 text-white"
+                          : isLocked
+                          ? "text-slate-400 hover:bg-slate-50 hover:text-slate-700"
                           : "text-slate-700 hover:bg-slate-100 hover:text-slate-900"
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <Icon
                           className={`w-4 h-4 shrink-0 ${
-                            active ? "text-blue-400" : "text-slate-500"
+                            active
+                              ? "text-blue-400"
+                              : isLocked
+                              ? "text-slate-400"
+                              : "text-slate-500"
                           }`}
                         />
                         <div className="min-w-0">
@@ -196,11 +218,17 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
                               active ? "text-slate-300" : "text-slate-500"
                             }`}
                           >
-                            {item.subtitle}
+                            {isLocked ? "Upgrade required" : item.subtitle}
                           </div>
                         </div>
                       </div>
-                      {count !== null && (
+                      {isLocked ? (
+                        <Lock
+                          className={`w-3.5 h-3.5 shrink-0 ml-2 ${
+                            active ? "text-slate-300" : "text-slate-400"
+                          }`}
+                        />
+                      ) : count !== null ? (
                         <span
                           className={`font-mono text-[11px] tabular-nums ml-2 ${
                             active ? "text-slate-300" : "text-slate-500"
@@ -208,7 +236,7 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
                         >
                           {count}
                         </span>
-                      )}
+                      ) : null}
                     </button>
                   );
                 })}
@@ -219,7 +247,11 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
 
         {/* Account & Trial Status Footer */}
         <div className="p-4 border-t border-slate-200 space-y-2.5">
-          <div className="p-3 rounded-md bg-slate-50 border border-slate-200">
+          <button
+            type="button"
+            onClick={() => onSelectModule("account")}
+            className="w-full text-left p-3 rounded-md bg-slate-50 hover:bg-slate-100 border border-slate-200 transition-colors cursor-pointer"
+          >
             <div className="text-xs font-semibold text-slate-900 truncate">
               {currentUser.name}
             </div>
@@ -230,9 +262,11 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
               {activePlan.name} ·{" "}
               {currentUser.subscriptionStatus === "active"
                 ? `Active (${currentUser.paymentProvider})`
+                : currentUser.subscriptionStatus === "expired"
+                ? "Trial Expired"
                 : `${trialDaysLeft}d trial left`}
             </div>
-          </div>
+          </button>
 
           <button
             type="button"
@@ -295,6 +329,9 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
                     {section.items.map((item) => {
                       const Icon = item.icon;
                       const active = item.id === activeModule;
+                      const isLocked =
+                        item.id !== "account" &&
+                        !currentUser.entitlements.allowedModules.includes(item.id);
                       return (
                         <button
                           key={item.id}
@@ -303,14 +340,19 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
                             onSelectModule(item.id);
                             setMobileMenuOpen(false);
                           }}
-                          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-left text-xs font-semibold cursor-pointer ${
+                          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-md text-left text-xs font-semibold cursor-pointer ${
                             active
                               ? "bg-slate-900 text-white"
+                              : isLocked
+                              ? "text-slate-400 hover:bg-slate-50"
                               : "text-slate-700 hover:bg-slate-100"
                           }`}
                         >
-                          <Icon className="w-4 h-4 shrink-0" />
-                          <span>{item.label}</span>
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Icon className="w-4 h-4 shrink-0" />
+                            <span className="truncate">{item.label}</span>
+                          </span>
+                          {isLocked && <Lock className="w-3.5 h-3.5 shrink-0" />}
                         </button>
                       );
                     })}
@@ -372,6 +414,8 @@ export const WorkspaceLayout: React.FC<WorkspaceLayoutProps> = ({
             >
               {currentUser.subscriptionStatus === "active"
                 ? `${activePlan.name} Active`
+                : currentUser.subscriptionStatus === "expired"
+                ? "Trial Expired · Upgrade"
                 : `${trialDaysLeft}d Trial · Upgrade`}
             </button>
           </div>

@@ -1,10 +1,14 @@
 import React, { useMemo, useState } from "react";
 import { Upload, Play, BookmarkPlus, Download } from "lucide-react";
 import type { AsinRecord, BulkScanRow } from "../types/wholesale";
+import type { PlanId } from "../data/plans";
 import { computeAsinMetrics } from "../data/seedCatalog";
 
 interface BulkScannerViewProps {
+  maxBulkScanRows: number;
+  planName: string;
   onSaveScannedAsin: (record: AsinRecord) => void;
+  onUpgradeRequired: (planId: PlanId) => void;
 }
 
 const DEFAULT_SHEET = `B00004OCNS, 5.15, 11.95, 342, 7, false, OXO, OXO Good Grips Swivel Vegetable Peeler, Home & Kitchen
@@ -73,15 +77,19 @@ function parseCatalogLines(raw: string): BulkScanRow[] {
 }
 
 export const BulkScannerView: React.FC<BulkScannerViewProps> = ({
+  maxBulkScanRows,
+  planName,
   onSaveScannedAsin,
+  onUpgradeRequired,
 }) => {
   const [rawInput, setRawInput] = useState(DEFAULT_SHEET);
   const [rows, setRows] = useState<BulkScanRow[]>(() =>
-    parseCatalogLines(DEFAULT_SHEET)
+    parseCatalogLines(DEFAULT_SHEET).slice(0, maxBulkScanRows)
   );
   const [minRoi, setMinRoi] = useState<number>(20);
   const [excludeAmazon, setExcludeAmazon] = useState<boolean>(false);
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
+  const [limitNotice, setLimitNotice] = useState<string | null>(null);
 
   const filteredRows = useMemo(() => {
     return rows.filter((r) => {
@@ -91,8 +99,21 @@ export const BulkScannerView: React.FC<BulkScannerViewProps> = ({
     });
   }, [rows, minRoi, excludeAmazon]);
 
+  const applyScanWithPlanLimit = (text: string) => {
+    const parsed = parseCatalogLines(text);
+    if (parsed.length > maxBulkScanRows) {
+      setRows(parsed.slice(0, maxBulkScanRows));
+      setLimitNotice(
+        `Scanned first ${maxBulkScanRows.toLocaleString()} of ${parsed.length.toLocaleString()} SKUs (${planName} batch limit). Upgrade for larger price sheets.`
+      );
+    } else {
+      setRows(parsed);
+      setLimitNotice(null);
+    }
+  };
+
   const handleRunScan = () => {
-    setRows(parseCatalogLines(rawInput));
+    applyScanWithPlanLimit(rawInput);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -102,7 +123,7 @@ export const BulkScannerView: React.FC<BulkScannerViewProps> = ({
     reader.onload = () => {
       const text = String(reader.result || "");
       setRawInput(text);
-      setRows(parseCatalogLines(text));
+      applyScanWithPlanLimit(text);
     };
     reader.readAsText(file);
   };
@@ -208,8 +229,8 @@ export const BulkScannerView: React.FC<BulkScannerViewProps> = ({
             <h1 className="font-display text-xl font-bold text-slate-900">
               Bulk Supplier Catalog Scanner
             </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Upload a distributor CSV or paste rows (ASIN, Cost, Buy Box, BSR, FBA Offers, AmazonOnListing, Brand, Title, Category)
+            <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+              Plan limit: {maxBulkScanRows.toLocaleString()} SKUs / CSV batch ({planName})
             </p>
           </div>
 
@@ -241,6 +262,27 @@ export const BulkScannerView: React.FC<BulkScannerViewProps> = ({
           onChange={(e) => setRawInput(e.target.value)}
           className="mt-4 w-full p-3 font-mono text-xs border border-slate-300 rounded-md bg-slate-50 focus:bg-white focus:outline-none focus:border-blue-700"
         />
+
+        {limitNotice && (
+          <div className="mt-3 p-3 rounded-md bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+            <span>{limitNotice}</span>
+            <button
+              type="button"
+              onClick={() =>
+                onUpgradeRequired(
+                  maxBulkScanRows < 10000
+                    ? "growth"
+                    : maxBulkScanRows < 25000
+                    ? "complete"
+                    : "enterprise"
+                )
+              }
+              className="font-semibold text-blue-700 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Upgrade Plan
+            </button>
+          </div>
+        )}
 
         <div className="mt-4 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4 text-xs">
           <div className="flex flex-wrap items-center gap-5">
